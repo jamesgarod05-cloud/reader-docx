@@ -1,0 +1,1871 @@
+name: Build Clean Word Reader APK (Android 4.2.2 - 17)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '7.6.4'
+
+      - name: Generate Clean Word Reader Project (Android 4.2.2 / API 17+)
+        run: |
+          mkdir -p app/src/main/java/com/cleanword/reader
+          mkdir -p app/src/main/res/drawable
+
+          # === AUTO-ATTACH USER ICON OR GENERATE CLEAN BLUE WORD DOCUMENT ICON ===
+          USER_ICON=""
+          for f in icon.png icon.jpg icon.jpeg icon.webp ICON.png ICON.jpg; do
+            if [ -f "$f" ]; then
+              USER_ICON="$f"
+              break
+            fi
+          done
+
+          if [ -n "$USER_ICON" ]; then
+            if command -v convert >/dev/null 2>&1; then
+              convert "$USER_ICON" -resize 192x192^ -gravity center -extent 192x192 app/src/main/res/drawable/app_icon.png
+            else
+              EXT="${USER_ICON##*.}"
+              EXT_LOW=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+              if [ "$EXT_LOW" = "jpeg" ]; then EXT_LOW="jpg"; fi
+              cp "$USER_ICON" "app/src/main/res/drawable/app_icon.$EXT_LOW"
+            fi
+          else
+            python3 - << 'PYEOF'
+          import struct, zlib
+          W, H = 192, 192
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              for x in range(W):
+                  # Deep classic Word blue background
+                  r, g, b = 33, 86, 158
+                  # White document page with folded corner
+                  in_page = (36 <= x <= 156 and 22 <= y <= 170)
+                  in_fold = (x >= 122 and y <= 56 and (x - 122) + (56 - y) > 34)
+                  if in_page and not in_fold:
+                      r, g, b = 248, 250, 253
+                      if x >= 122 and y <= 56:
+                          r, g, b = 205, 218, 236
+                  # Blue text lines on page
+                  if 52 <= x <= 140:
+                      if (72 <= y <= 80) or (92 <= y <= 100) or (112 <= y <= 120) or (132 <= y <= 140 and x <= 116):
+                          r, g, b = 43, 108, 190
+                  # Accent header bar on page
+                  if 52 <= x <= 110 and 42 <= y <= 56:
+                      r, g, b = 25, 72, 140
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack("!IIBBBBB", W, H, 8, 6, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw, 9))
+          png += chunk(b"IEND", b"")
+          with open("app/src/main/res/drawable/app_icon.png", "wb") as out:
+              out.write(png)
+          PYEOF
+          fi
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "CleanWordReader"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '7.4.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.cleanword.reader'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.cleanword.reader"
+                  minSdk 17
+                  targetSdk 33
+                  versionCode 1
+                  versionName "1.0-clean422"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              signingConfigs {
+                  debug {
+                      enableV1Signing true
+                      enableV2Signing true
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:icon="@drawable/app_icon"
+                  android:label="Word Reader"
+                  android:allowBackup="true"
+                  android:largeHeap="true"
+                  android:requestLegacyExternalStorage="true"
+                  android:theme="@android:style/Theme.Holo.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                      <!-- Open .docx / .doc / .rtf / .txt directly from Downloads or File Manager -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                          <data android:mimeType="application/msword" />
+                          <data android:mimeType="application/rtf" />
+                          <data android:mimeType="text/rtf" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="file" />
+                          <data android:scheme="content" />
+                          <data android:host="*" />
+                          <data android:pathPattern=".*\\.docx" />
+                          <data android:pathPattern=".*\\.DOCX" />
+                          <data android:pathPattern=".*\\.doc" />
+                          <data android:pathPattern=".*\\.DOC" />
+                          <data android:pathPattern=".*\\.rtf" />
+                          <data android:pathPattern=".*\\.txt" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          # === 1. DOCXPARSER.JAVA (CLEAN OOXML PARSER: TEXT, TABLES, STYLES, LISTS, IMAGES, MATH, NO FIELD-CODE ARTIFACTS) ===
+          cat << 'EOF' > app/src/main/java/com/cleanword/reader/DocxParser.java
+          package com.cleanword.reader;
+
+          import org.xmlpull.v1.XmlPullParser;
+          import org.xmlpull.v1.XmlPullParserFactory;
+
+          import java.io.ByteArrayInputStream;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.util.HashMap;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipInputStream;
+
+          public class DocxParser {
+
+              public static String parseToHtmlBody(InputStream in, File mediaDir) throws Exception {
+                  byte[] docXml = null;
+                  byte[] relsXml = null;
+                  byte[] stylesXml = null;
+                  byte[] numXml = null;
+
+                  cleanDir(mediaDir);
+                  if (!mediaDir.exists()) mediaDir.mkdirs();
+
+                  ZipInputStream zis = new ZipInputStream(in);
+                  ZipEntry entry;
+                  byte[] buf = new byte[8192];
+
+                  while ((entry = zis.getNextEntry()) != null) {
+                      String name = entry.getName();
+                      if (name == null) continue;
+                      String low = name.toLowerCase();
+
+                      if ("word/document.xml".equals(low)) {
+                          docXml = readEntryBytes(zis, buf);
+                      } else if ("word/_rels/document.xml.rels".equals(low)) {
+                          relsXml = readEntryBytes(zis, buf);
+                      } else if ("word/styles.xml".equals(low)) {
+                          stylesXml = readEntryBytes(zis, buf);
+                      } else if ("word/numbering.xml".equals(low)) {
+                          numXml = readEntryBytes(zis, buf);
+                      } else if (low.startsWith("word/media/") && !entry.isDirectory()) {
+                          // Extract images directly to cache folder so Android 4.2.2 WebView uses minimal RAM
+                          String fileName = name.substring(name.lastIndexOf('/') + 1);
+                          if (isSupportedImage(fileName)) {
+                              File outFile = new File(mediaDir, sanitizeName(fileName));
+                              FileOutputStream fos = new FileOutputStream(outFile);
+                              int r;
+                              while ((r = zis.read(buf)) > 0) {
+                                  fos.write(buf, 0, r);
+                              }
+                              fos.close();
+                          }
+                      }
+                      zis.closeEntry();
+                  }
+
+                  if (docXml == null) {
+                      throw new Exception("Файл не содержит word/document.xml");
+                  }
+
+                  HashMap<String, String> relTargets = parseRels(relsXml);
+                  HashMap<String, StyleInfo> styles = parseStyles(stylesXml);
+                  HashMap<String, Boolean> numberedIds = parseNumbering(numXml);
+
+                  return renderDocumentXml(docXml, relTargets, styles, numberedIds, mediaDir);
+              }
+
+              private static class StyleInfo {
+                  int headingLevel = 0; // 1..6
+                  boolean bold = false;
+                  boolean italic = false;
+                  String align = null;
+              }
+
+              private static HashMap<String, String> parseRels(byte[] xml) {
+                  HashMap<String, String> map = new HashMap<String, String>();
+                  if (xml == null) return map;
+                  try {
+                      XmlPullParser xp = newParser(xml);
+                      int ev = xp.getEventType();
+                      while (ev != XmlPullParser.END_DOCUMENT) {
+                          if (ev == XmlPullParser.START_TAG && "Relationship".equals(localName(xp.getName()))) {
+                              String id = getAttr(xp, "Id");
+                              String target = getAttr(xp, "Target");
+                              if (id != null && target != null) {
+                                  map.put(id, target);
+                              }
+                          }
+                          ev = xp.next();
+                      }
+                  } catch (Exception ignored) {}
+                  return map;
+              }
+
+              private static HashMap<String, StyleInfo> parseStyles(byte[] xml) {
+                  HashMap<String, StyleInfo> map = new HashMap<String, StyleInfo>();
+                  if (xml == null) return map;
+                  try {
+                      XmlPullParser xp = newParser(xml);
+                      StyleInfo cur = null;
+                      String curId = null;
+                      int ev = xp.getEventType();
+                      while (ev != XmlPullParser.END_DOCUMENT) {
+                          if (ev == XmlPullParser.START_TAG) {
+                              String tag = localName(xp.getName());
+                              if ("style".equals(tag)) {
+                                  cur = new StyleInfo();
+                                  curId = getAttr(xp, "styleId");
+                                  if (curId != null) {
+                                      cur.headingLevel = detectHeadingLevel(curId);
+                                  }
+                              } else if (cur != null) {
+                                  if ("name".equals(tag)) {
+                                      String val = getAttr(xp, "val");
+                                      int hl = detectHeadingLevel(val);
+                                      if (hl > 0) cur.headingLevel = hl;
+                                  } else if ("b".equals(tag)) {
+                                      String v = getAttr(xp, "val");
+                                      cur.bold = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                                  } else if ("i".equals(tag)) {
+                                      String v = getAttr(xp, "val");
+                                      cur.italic = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                                  } else if ("jc".equals(tag)) {
+                                      cur.align = mapAlign(getAttr(xp, "val"));
+                                  }
+                              }
+                          } else if (ev == XmlPullParser.END_TAG && "style".equals(localName(xp.getName()))) {
+                              if (curId != null && cur != null) map.put(curId, cur);
+                              cur = null;
+                              curId = null;
+                          }
+                          ev = xp.next();
+                      }
+                  } catch (Exception ignored) {}
+                  return map;
+              }
+
+              private static HashMap<String, Boolean> parseNumbering(byte[] xml) {
+                  HashMap<String, Boolean> abstractIsOrdered = new HashMap<String, Boolean>();
+                  HashMap<String, Boolean> numIsOrdered = new HashMap<String, Boolean>();
+                  if (xml == null) return numIsOrdered;
+                  try {
+                      XmlPullParser xp = newParser(xml);
+                      String curAbs = null;
+                      String curNum = null;
+                      int ev = xp.getEventType();
+                      while (ev != XmlPullParser.END_DOCUMENT) {
+                          if (ev == XmlPullParser.START_TAG) {
+                              String tag = localName(xp.getName());
+                              if ("abstractNum".equals(tag)) {
+                                  curAbs = getAttr(xp, "abstractNumId");
+                              } else if ("numFmt".equals(tag) && curAbs != null && !abstractIsOrdered.containsKey(curAbs)) {
+                                  String fmt = getAttr(xp, "val");
+                                  boolean ordered = fmt != null && !"bullet".equalsIgnoreCase(fmt) && !"none".equalsIgnoreCase(fmt);
+                                  abstractIsOrdered.put(curAbs, ordered);
+                              } else if ("num".equals(tag)) {
+                                  curNum = getAttr(xp, "numId");
+                              } else if ("abstractNumId".equals(tag) && curNum != null) {
+                                  String ref = getAttr(xp, "val");
+                                  Boolean ord = abstractIsOrdered.get(ref);
+                                  numIsOrdered.put(curNum, ord != null && ord);
+                              }
+                          } else if (ev == XmlPullParser.END_TAG) {
+                              String tag = localName(xp.getName());
+                              if ("abstractNum".equals(tag)) curAbs = null;
+                              else if ("num".equals(tag)) curNum = null;
+                          }
+                          ev = xp.next();
+                      }
+                  } catch (Exception ignored) {}
+                  return numIsOrdered;
+              }
+
+              private static String renderDocumentXml(byte[] xml,
+                                                      HashMap<String, String> rels,
+                                                      HashMap<String, StyleInfo> styles,
+                                                      HashMap<String, Boolean> numOrdered,
+                                                      File mediaDir) throws Exception {
+                  XmlPullParser xp = newParser(xml);
+                  StringBuilder out = new StringBuilder(32768);
+                  StringBuilder paraHtml = new StringBuilder();
+                  StringBuilder runText = new StringBuilder();
+
+                  boolean inPara = false;
+                  boolean inRun = false;
+                  boolean inText = false;
+                  boolean inMathText = false;
+                  boolean skipInstr = false;
+                  boolean skipDel = false;
+                  int fieldCodeDepth = 0;
+
+                  // Paragraph properties
+                  int pHeading = 0;
+                  String pAlign = null;
+                  boolean pIsList = false;
+                  boolean pListOrdered = false;
+                  int pListLevel = 0;
+                  int pIndentLeftPx = 0;
+                  int listCounter = 0;
+                  String lastNumId = "";
+
+                  // Run properties
+                  boolean rBold = false, rItalic = false, rUnder = false, rStrike = false, rVanish = false;
+                  String rColor = null, rVert = null;
+                  int rSizeHalfPt = 0;
+
+                  // Table properties
+                  boolean inTableCell = false;
+                  int tcColSpan = 1;
+                  String tcBg = null;
+                  StringBuilder tcContent = null;
+                  int tableDepth = 0;
+
+                  int ev = xp.getEventType();
+                  while (ev != XmlPullParser.END_DOCUMENT) {
+                      if (ev == XmlPullParser.START_TAG) {
+                          String tag = localName(xp.getName());
+
+                          if ("instrText".equals(tag) || "fldSimple".equals(tag)) {
+                              // Never render raw Word field instruction codes!
+                              if ("instrText".equals(tag)) skipInstr = true;
+                          } else if ("del".equals(tag) || "delText".equals(tag)) {
+                              skipDel = true;
+                          } else if ("fldChar".equals(tag)) {
+                              String ft = getAttr(xp, "fldCharType");
+                              if ("begin".equals(ft)) fieldCodeDepth++;
+                              else if ("separate".equals(ft)) { if (fieldCodeDepth > 0) fieldCodeDepth--; }
+                              else if ("end".equals(ft)) { if (fieldCodeDepth > 0) fieldCodeDepth--; }
+                          } else if ("tbl".equals(tag)) {
+                              tableDepth++;
+                              StringBuilder target = inTableCell && tcContent != null ? tcContent : out;
+                              target.append("<div class=\"tbl-wrap\"><table>");
+                          } else if ("tr".equals(tag)) {
+                              StringBuilder target = inTableCell && tcContent != null ? tcContent : out;
+                              target.append("<tr>");
+                          } else if ("tc".equals(tag)) {
+                              inTableCell = true;
+                              tcColSpan = 1;
+                              tcBg = null;
+                              tcContent = new StringBuilder();
+                          } else if ("gridSpan".equals(tag) && inTableCell) {
+                              tcColSpan = parseIntSafe(getAttr(xp, "val"), 1);
+                          } else if ("shd".equals(tag) && inTableCell && !inRun && !inPara) {
+                              String fill = getAttr(xp, "fill");
+                              if (isValidHexColor(fill) && !"FFFFFF".equalsIgnoreCase(fill)) {
+                                  tcBg = "#" + fill;
+                              }
+                          } else if ("p".equals(tag)) {
+                              inPara = true;
+                              paraHtml.setLength(0);
+                              pHeading = 0;
+                              pAlign = null;
+                              pIsList = false;
+                              pListOrdered = false;
+                              pListLevel = 0;
+                              pIndentLeftPx = 0;
+                          } else if (inPara && !inRun) {
+                              if ("pStyle".equals(tag)) {
+                                  String sid = getAttr(xp, "val");
+                                  if (sid != null) {
+                                      int hl = detectHeadingLevel(sid);
+                                      if (hl > 0) pHeading = hl;
+                                      StyleInfo si = styles.get(sid);
+                                      if (si != null) {
+                                          if (si.headingLevel > 0) pHeading = si.headingLevel;
+                                          if (si.align != null) pAlign = si.align;
+                                      }
+                                  }
+                              } else if ("jc".equals(tag)) {
+                                  pAlign = mapAlign(getAttr(xp, "val"));
+                              } else if ("numPr".equals(tag)) {
+                                  pIsList = true;
+                              } else if ("ilvl".equals(tag) && pIsList) {
+                                  pListLevel = parseIntSafe(getAttr(xp, "val"), 0);
+                              } else if ("numId".equals(tag) && pIsList) {
+                                  String nid = getAttr(xp, "val");
+                                  if ("0".equals(nid)) {
+                                      pIsList = false;
+                                  } else if (nid != null) {
+                                      Boolean ord = numOrdered.get(nid);
+                                      pListOrdered = (ord != null && ord);
+                                      if (!nid.equals(lastNumId)) {
+                                          lastNumId = nid;
+                                          listCounter = 0;
+                                      }
+                                  }
+                              } else if ("ind".equals(tag)) {
+                                  int leftTwips = parseIntSafe(getAttr(xp, "left"), 0);
+                                  if (leftTwips > 0) pIndentLeftPx = Math.min(80, leftTwips / 30);
+                              }
+                          }
+
+                          if ("r".equals(tag)) {
+                              inRun = true;
+                              runText.setLength(0);
+                              rBold = false; rItalic = false; rUnder = false; rStrike = false; rVanish = false;
+                              rColor = null; rVert = null; rSizeHalfPt = 0;
+                          } else if (inRun) {
+                              if ("b".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  rBold = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                              } else if ("i".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  rItalic = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                              } else if ("u".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  rUnder = v == null || !"none".equalsIgnoreCase(v);
+                              } else if ("strike".equals(tag) || "dstrike".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  rStrike = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                              } else if ("vanish".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  rVanish = !"0".equals(v) && !"false".equalsIgnoreCase(v);
+                              } else if ("color".equals(tag)) {
+                                  String v = getAttr(xp, "val");
+                                  if (isValidHexColor(v) && !"000000".equalsIgnoreCase(v)) rColor = "#" + v;
+                              } else if ("sz".equals(tag)) {
+                                  rSizeHalfPt = parseIntSafe(getAttr(xp, "val"), 0);
+                              } else if ("vertAlign".equals(tag)) {
+                                  rVert = getAttr(xp, "val");
+                              } else if ("t".equals(tag)) {
+                                  if ("m".equals(xp.getPrefix())) inMathText = true;
+                                  else inText = true;
+                              } else if ("tab".equals(tag)) {
+                                  runText.append("    ");
+                              } else if ("br".equals(tag) || "cr".equals(tag)) {
+                                  String brType = getAttr(xp, "type");
+                                  if ("page".equalsIgnoreCase(brType)) {
+                                      flushRun(paraHtml, runText, rBold, rItalic, rUnder, rStrike, rVanish, rColor, rVert, rSizeHalfPt);
+                                      paraHtml.append("<hr class=\"page-break\"/>");
+                                  } else {
+                                      flushRun(paraHtml, runText, rBold, rItalic, rUnder, rStrike, rVanish, rColor, rVert, rSizeHalfPt);
+                                      paraHtml.append("<br/>");
+                                  }
+                              } else if ("noBreakHyphen".equals(tag)) {
+                                  runText.append('-');
+                              } else if ("blip".equals(tag) || "imagedata".equals(tag)) {
+                                  String rid = getAttr(xp, "embed");
+                                  if (rid == null) rid = getAttr(xp, "id");
+                                  if (rid != null) {
+                                      String target = rels.get(rid);
+                                      if (target != null) {
+                                          String fname = sanitizeName(target.substring(target.lastIndexOf('/') + 1));
+                                          File f = new File(mediaDir, fname);
+                                          if (f.exists()) {
+                                              flushRun(paraHtml, runText, rBold, rItalic, rUnder, rStrike, rVanish, rColor, rVert, rSizeHalfPt);
+                                              paraHtml.append("<img src=\"").append(fname).append("\" alt=\"\"/>");
+                                          }
+                                      }
+                                  }
+                              }
+                          } else if ("t".equals(tag) && "m".equals(xp.getPrefix())) {
+                              inMathText = true;
+                          }
+
+                      } else if (ev == XmlPullParser.TEXT) {
+                          if (!skipInstr && !skipDel && fieldCodeDepth == 0) {
+                              String txt = xp.getText();
+                              if (txt != null) {
+                                  // Remove soft hyphens & zero-width garbage artifacts
+                                  txt = txt.replace("\u00AD", "").replace("\uFEFF", "");
+                                  if (inText && inRun) {
+                                      runText.append(txt);
+                                  } else if (inMathText && inPara) {
+                                      paraHtml.append("<span class=\"math\">").append(escapeHtml(txt)).append("</span>");
+                                  }
+                              }
+                          }
+                      } else if (ev == XmlPullParser.END_TAG) {
+                          String tag = localName(xp.getName());
+
+                          if ("instrText".equals(tag)) {
+                              skipInstr = false;
+                          } else if ("del".equals(tag) || "delText".equals(tag)) {
+                              skipDel = false;
+                          } else if ("t".equals(tag)) {
+                              inText = false;
+                              inMathText = false;
+                          } else if ("r".equals(tag)) {
+                              flushRun(paraHtml, runText, rBold, rItalic, rUnder, rStrike, rVanish, rColor, rVert, rSizeHalfPt);
+                              inRun = false;
+                          } else if ("p".equals(tag)) {
+                              StringBuilder target = (inTableCell && tcContent != null) ? tcContent : out;
+                              String inner = paraHtml.toString();
+                              if (inner.trim().length() == 0) {
+                                  if (!inTableCell) target.append("<div class=\"spacer\"></div>");
+                              } else {
+                                  String tagName = (pHeading >= 1 && pHeading <= 6) ? ("h" + pHeading) : "p";
+                                  StringBuilder style = new StringBuilder();
+                                  if (pAlign != null) style.append("text-align:").append(pAlign).append(";");
+                                  if (pIsList) {
+                                      int pad = 16 + pListLevel * 18;
+                                      style.append("padding-left:").append(pad).append("px;");
+                                  } else if (pIndentLeftPx > 0) {
+                                      style.append("padding-left:").append(pIndentLeftPx).append("px;");
+                                  }
+                                  target.append("<").append(tagName);
+                                  if (style.length() > 0) target.append(" style=\"").append(style).append("\"");
+                                  target.append(">");
+                                  if (pIsList) {
+                                      if (pListOrdered) {
+                                          listCounter++;
+                                          target.append("<span class=\"list-mark\">").append(listCounter).append(". </span>");
+                                      } else {
+                                          target.append("<span class=\"list-mark\">&bull; </span>");
+                                      }
+                                  }
+                                  target.append(inner).append("</").append(tagName).append(">");
+                              }
+                              inPara = false;
+                          } else if ("tc".equals(tag)) {
+                              out.append("<td");
+                              if (tcColSpan > 1) out.append(" colspan=\"").append(tcColSpan).append("\"");
+                              if (tcBg != null) out.append(" style=\"background-color:").append(tcBg).append(";\"");
+                              out.append(">");
+                              if (tcContent != null) out.append(tcContent);
+                              out.append("</td>");
+                              tcContent = null;
+                              inTableCell = false;
+                          } else if ("tr".equals(tag)) {
+                              out.append("</tr>");
+                          } else if ("tbl".equals(tag)) {
+                              out.append("</table></div>");
+                              if (tableDepth > 0) tableDepth--;
+                          }
+                      }
+                      ev = xp.next();
+                  }
+                  return out.toString();
+              }
+
+              private static void flushRun(StringBuilder paraHtml, StringBuilder runText,
+                                           boolean bold, boolean italic, boolean under, boolean strike, boolean vanish,
+                                           String color, String vert, int szHalfPt) {
+                  if (runText.length() == 0) return;
+                  if (vanish) {
+                      runText.setLength(0);
+                      return;
+                  }
+                  String escaped = escapeHtml(runText.toString());
+                  runText.setLength(0);
+
+                  StringBuilder st = new StringBuilder();
+                  if (bold) st.append("font-weight:bold;");
+                  if (italic) st.append("font-style:italic;");
+                  if (under && strike) st.append("text-decoration:underline line-through;");
+                  else if (under) st.append("text-decoration:underline;");
+                  else if (strike) st.append("text-decoration:line-through;");
+                  if (color != null) st.append("color:").append(color).append(";");
+                  if (szHalfPt >= 30) {
+                      int px = Math.min(28, szHalfPt / 2);
+                      st.append("font-size:").append(px).append("px;");
+                  }
+
+                  boolean isSup = "superscript".equalsIgnoreCase(vert);
+                  boolean isSub = "subscript".equalsIgnoreCase(vert);
+
+                  if (isSup) paraHtml.append("<sup>");
+                  if (isSub) paraHtml.append("<sub>");
+                  if (st.length() > 0) {
+                      paraHtml.append("<span style=\"").append(st).append("\">").append(escaped).append("</span>");
+                  } else {
+                      paraHtml.append(escaped);
+                  }
+                  if (isSub) paraHtml.append("</sub>");
+                  if (isSup) paraHtml.append("</sup>");
+              }
+
+              private static XmlPullParser newParser(byte[] xml) throws Exception {
+                  XmlPullParserFactory f = XmlPullParserFactory.newInstance();
+                  f.setNamespaceAware(true);
+                  XmlPullParser xp = f.newPullParser();
+                  xp.setInput(new ByteArrayInputStream(xml), "UTF-8");
+                  return xp;
+              }
+
+              private static String localName(String qname) {
+                  if (qname == null) return "";
+                  int i = qname.indexOf(':');
+                  return (i >= 0) ? qname.substring(i + 1) : qname;
+              }
+
+              private static String getAttr(XmlPullParser xp, String local) {
+                  int cnt = xp.getAttributeCount();
+                  for (int i = 0; i < cnt; i++) {
+                      if (local.equals(localName(xp.getAttributeName(i)))) {
+                          return xp.getAttributeValue(i);
+                      }
+                  }
+                  return null;
+              }
+
+              private static int detectHeadingLevel(String s) {
+                  if (s == null) return 0;
+                  String low = s.toLowerCase();
+                  if (low.equals("title") || low.contains("заголовок1") || low.equals("heading1") || low.equals("heading 1")) return 1;
+                  if (low.equals("subtitle") || low.contains("заголовок2") || low.equals("heading2") || low.equals("heading 2")) return 2;
+                  if (low.contains("заголовок3") || low.equals("heading3") || low.equals("heading 3")) return 3;
+                  if (low.contains("заголовок4") || low.equals("heading4") || low.equals("heading 4")) return 4;
+                  return 0;
+              }
+
+              private static String mapAlign(String val) {
+                  if (val == null) return null;
+                  String v = val.toLowerCase();
+                  if ("center".equals(v)) return "center";
+                  if ("right".equals(v) || "end".equals(v)) return "right";
+                  if ("both".equals(v) || "distribute".equals(v)) return "justify";
+                  return "left";
+              }
+
+              private static boolean isValidHexColor(String c) {
+                  if (c == null || c.length() != 6) return false;
+                  for (int i = 0; i < 6; i++) {
+                      char ch = c.charAt(i);
+                      boolean ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+                      if (!ok) return false;
+                  }
+                  return true;
+              }
+
+              private static boolean isSupportedImage(String name) {
+                  String low = name.toLowerCase();
+                  return low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".gif") || low.endsWith(".bmp");
+              }
+
+              private static String sanitizeName(String s) {
+                  return s.replaceAll("[^a-zA-Z0-9._-]", "_");
+              }
+
+              private static int parseIntSafe(String s, int def) {
+                  if (s == null) return def;
+                  try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; }
+              }
+
+              private static byte[] readEntryBytes(ZipInputStream zis, byte[] buf) throws Exception {
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  int r;
+                  while ((r = zis.read(buf)) > 0) baos.write(buf, 0, r);
+                  return baos.toByteArray();
+              }
+
+              public static void cleanDir(File dir) {
+                  if (dir == null || !dir.exists()) return;
+                  File[] list = dir.listFiles();
+                  if (list != null) {
+                      for (File f : list) f.delete();
+                  }
+              }
+
+              public static String escapeHtml(String s) {
+                  if (s == null) return "";
+                  StringBuilder sb = new StringBuilder(s.length() + 16);
+                  for (int i = 0; i < s.length(); i++) {
+                      char c = s.charAt(i);
+                      if (c == '&') sb.append("&amp;");
+                      else if (c == '<') sb.append("&lt;");
+                      else if (c == '>') sb.append("&gt;");
+                      else if (c == '"') sb.append("&quot;");
+                      else sb.append(c);
+                  }
+                  return sb.toString();
+              }
+          }
+          EOF
+
+          # === 2. LEGACYDOCPARSER.JAVA (REAL OLE2 + PIECE TABLE .DOC EXTRACTOR + RTF & TXT — ZERO GARBAGE ARTIFACTS!) ===
+          cat << 'EOF' > app/src/main/java/com/cleanword/reader/LegacyDocParser.java
+          package com.cleanword.reader;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.nio.charset.Charset;
+          import java.util.ArrayList;
+
+          public class LegacyDocParser {
+
+              public static byte[] readAll(InputStream in) throws Exception {
+                  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                  byte[] buf = new byte[8192];
+                  int r;
+                  while ((r = in.read(buf)) > 0) baos.write(buf, 0, r);
+                  return baos.toByteArray();
+              }
+
+              // === 1. REAL OLE2 / WORD 97-2003 PIECE TABLE PARSER ===
+              public static String parseDocToHtmlBody(byte[] raw) throws Exception {
+                  if (raw.length < 512) return parseTxtToHtmlBody(raw);
+
+                  // Check if file is actually RTF disguised as .doc
+                  if (raw[0] == '{' && raw[1] == '\\' && raw[2] == 'r' && raw[3] == 't' && raw[4] == 'f') {
+                      return parseRtfToHtmlBody(raw);
+                  }
+
+                  // Check OLE2 Compound File Magic: D0 CF 11 E0 A1 B1 1A E1
+                  if ((raw[0] & 0xFF) != 0xD0 || (raw[1] & 0xFF) != 0xCF ||
+                      (raw[2] & 0xFF) != 0x11 || (raw[3] & 0xFF) != 0xE0) {
+                      return parseTxtToHtmlBody(raw);
+                  }
+
+                  int secShift = u16(raw, 0x1E);
+                  int secSize = 1 << secShift;
+                  int miniShift = u16(raw, 0x20);
+                  int miniSecSize = 1 << miniShift;
+                  int firstDirSec = i32(raw, 0x30);
+                  int miniCutoff = i32(raw, 0x38);
+                  int firstMiniFatSec = i32(raw, 0x3C);
+                  int firstDifatSec = i32(raw, 0x44);
+
+                  // 1. Build FAT sector list from DIFAT
+                  ArrayList<Integer> fatSectors = new ArrayList<Integer>();
+                  for (int i = 0; i < 109; i++) {
+                      int s = i32(raw, 0x4C + i * 4);
+                      if (s >= 0) fatSectors.add(s);
+                  }
+                  int difSec = firstDifatSec;
+                  int guard = 0;
+                  while (difSec >= 0 && guard++ < 64) {
+                      int off = (difSec + 1) * secSize;
+                      if (off + secSize > raw.length) break;
+                      int entries = (secSize / 4) - 1;
+                      for (int i = 0; i < entries; i++) {
+                          int s = i32(raw, off + i * 4);
+                          if (s >= 0) fatSectors.add(s);
+                      }
+                      difSec = i32(raw, off + entries * 4);
+                  }
+
+                  // 2. Load FAT array
+                  int entsPerSec = secSize / 4;
+                  int[] fat = new int[fatSectors.size() * entsPerSec];
+                  for (int i = 0; i < fatSectors.size(); i++) {
+                      int off = (fatSectors.get(i) + 1) * secSize;
+                      for (int j = 0; j < entsPerSec; j++) {
+                          int pos = off + j * 4;
+                          fat[i * entsPerSec + j] = (pos + 4 <= raw.length) ? i32(raw, pos) : -2;
+                      }
+                  }
+
+                  // 3. Read Directory stream & MiniFAT
+                  byte[] dirBytes = readChain(raw, fat, firstDirSec, secSize, -1);
+                  byte[] miniFatBytes = (firstMiniFatSec >= 0) ? readChain(raw, fat, firstMiniFatSec, secSize, -1) : new byte[0];
+                  int[] miniFat = new int[miniFatBytes.length / 4];
+                  for (int i = 0; i < miniFat.length; i++) miniFat[i] = i32(miniFatBytes, i * 4);
+
+                  byte[] miniStream = null;
+                  int wdStart = -1, wdSize = 0;
+                  int t0Start = -1, t0Size = 0;
+                  int t1Start = -1, t1Size = 0;
+
+                  for (int off = 0; off + 128 <= dirBytes.length; off += 128) {
+                      int nameLen = u16(dirBytes, off + 64);
+                      if (nameLen < 2 || nameLen > 64) continue;
+                      String name = new String(dirBytes, off, nameLen - 2, Charset.forName("UTF-16LE"));
+                      int type = dirBytes[off + 66] & 0xFF;
+                      int startSec = i32(dirBytes, off + 116);
+                      int size = i32(dirBytes, off + 120);
+
+                      if (type == 5) { // Root Entry -> MiniStream container
+                          miniStream = readChain(raw, fat, startSec, secSize, size);
+                      } else if ("WordDocument".equals(name)) {
+                          wdStart = startSec; wdSize = size;
+                      } else if ("0Table".equals(name)) {
+                          t0Start = startSec; t0Size = size;
+                      } else if ("1Table".equals(name)) {
+                          t1Start = startSec; t1Size = size;
+                      }
+                  }
+
+                  if (wdStart < 0 || wdSize < 512) {
+                      throw new Exception("Поток WordDocument не найден");
+                  }
+
+                  byte[] wd = readStream(raw, fat, miniStream, miniFat, wdStart, wdSize, secSize, miniSecSize, miniCutoff);
+                  int fibFlags = u16(wd, 0x000A);
+                  boolean use1Table = ((fibFlags & 0x0200) != 0);
+                  int tbStart = use1Table ? t1Start : t0Start;
+                  int tbSize = use1Table ? t1Size : t0Size;
+
+                  String extractedText = null;
+                  if (tbStart >= 0 && tbSize > 0) {
+                      byte[] table = readStream(raw, fat, miniStream, miniFat, tbStart, tbSize, secSize, miniSecSize, miniCutoff);
+                      extractedText = extractFromPieceTable(wd, table);
+                  }
+
+                  if (extractedText == null || extractedText.trim().length() == 0) {
+                      throw new Exception("Не удалось прочитать текст старого .doc файла (возможно, файл зашифрован)");
+                  }
+
+                  return formatWordControlTextToHtml(extractedText);
+              }
+
+              private static String extractFromPieceTable(byte[] wd, byte[] table) {
+                  if (wd.length < 0x01AA) return null;
+                  int fcClx = i32(wd, 0x01A2);
+                  int lcbClx = i32(wd, 0x01A6);
+                  if (fcClx < 0 || lcbClx <= 0 || fcClx + lcbClx > table.length) return null;
+
+                  int pos = fcClx;
+                  int end = fcClx + lcbClx;
+                  // Skip Prc blocks (0x01) to reach Pcdt (0x02)
+                  while (pos < end && (table[pos] & 0xFF) == 0x01) {
+                      if (pos + 3 > end) return null;
+                      int cbGrpprl = u16(table, pos + 1);
+                      pos += 3 + cbGrpprl;
+                  }
+                  if (pos >= end || (table[pos] & 0xFF) != 0x02) return null;
+                  pos++;
+                  if (pos + 4 > end) return null;
+                  int plcSize = i32(table, pos);
+                  pos += 4;
+                  if (plcSize <= 4 || pos + plcSize > table.length) return null;
+
+                  // PlcPcd: (n+1) CPs (4 bytes each) + n PCDs (8 bytes each) => plcSize = 4*(n+1) + 8*n = 12*n + 4
+                  int n = (plcSize - 4) / 12;
+                  if (n <= 0) return null;
+
+                  StringBuilder sb = new StringBuilder();
+                  int pcdBase = pos + (n + 1) * 4;
+                  Charset cs1251 = Charset.forName("windows-1251");
+                  Charset csUtf16 = Charset.forName("UTF-16LE");
+
+                  for (int i = 0; i < n; i++) {
+                      int cpStart = i32(table, pos + i * 4);
+                      int cpEnd = i32(table, pos + (i + 1) * 4);
+                      int charCount = cpEnd - cpStart;
+                      if (charCount <= 0) continue;
+
+                      int pcdOff = pcdBase + i * 8;
+                      int fcVal = i32(table, pcdOff + 2);
+                      boolean isCompressed = ((fcVal & 0x40000000) != 0);
+                      int fc = fcVal & 0x3FFFFFFF;
+
+                      if (isCompressed) {
+                          int byteOff = fc / 2;
+                          if (byteOff >= 0 && byteOff < wd.length) {
+                              int avail = Math.min(charCount, wd.length - byteOff);
+                              sb.append(new String(wd, byteOff, avail, cs1251));
+                          }
+                      } else {
+                          int byteLen = charCount * 2;
+                          if (fc >= 0 && fc < wd.length) {
+                              int avail = Math.min(byteLen, wd.length - fc);
+                              sb.append(new String(wd, fc, avail - (avail % 2), csUtf16));
+                          }
+                      }
+                  }
+                  return sb.toString();
+              }
+
+              // Clean Word binary field codes (\u0013..\u0014..\u0015), table markers (\u0007), and paragraphs (\r)
+              private static String formatWordControlTextToHtml(String raw) {
+                  StringBuilder cleaned = new StringBuilder(raw.length());
+                  int fieldDepth = 0;
+                  boolean inFieldResult = false;
+
+                  for (int i = 0; i < raw.length(); i++) {
+                      char c = raw.charAt(i);
+                      if (c == 0x0013) { fieldDepth++; inFieldResult = false; continue; }
+                      if (c == 0x0014) { inFieldResult = true; continue; }
+                      if (c == 0x0015) { if (fieldDepth > 0) fieldDepth--; inFieldResult = false; continue; }
+                      if (fieldDepth > 0 && !inFieldResult) continue; // Strip HYPERLINK / TOC / PAGE field code!
+
+                      if (c == '\r' || c == '\n' || c == 0x000B || c == 0x000C) {
+                          cleaned.append('\n');
+                      } else if (c == 0x0007) {
+                          cleaned.append('\t'); // Table cell separator
+                      } else if (c == '\t' || c >= 0x0020) {
+                          if (c != 0x00AD && c != 0xFEFF && c != 0x0008) cleaned.append(c);
+                      }
+                  }
+
+                  String[] lines = cleaned.toString().split("\n");
+                  StringBuilder html = new StringBuilder();
+                  for (String line : lines) {
+                      String t = line.trim();
+                      if (t.length() == 0) {
+                          html.append("<div class=\"spacer\"></div>");
+                      } else {
+                          html.append("<p>").append(DocxParser.escapeHtml(t).replace("\t", " &nbsp;|&nbsp; ")).append("</p>");
+                      }
+                  }
+                  return html.toString();
+              }
+
+              // === 2. CLEAN RTF PARSER (HANDLES CYRILLIC \'xx & \uNNNN, STRIPS HEADER TABLES) ===
+              public static String parseRtfToHtmlBody(byte[] raw) {
+                  String s = new String(raw, Charset.forName("ISO-8859-1"));
+                  StringBuilder out = new StringBuilder();
+                  int depth = 0;
+                  int skipDepth = -1;
+                  Charset cp1251 = Charset.forName("windows-1251");
+
+                  for (int i = 0; i < s.length(); i++) {
+                      char c = s.charAt(i);
+                      if (c == '{') {
+                          depth++;
+                          // Skip non-body RTF groups (fonttbl, colortbl, stylesheet, info, pict, \* destinations)
+                          if (skipDepth < 0) {
+                              String ahead = s.substring(i + 1, Math.min(s.length(), i + 18));
+                              if (ahead.startsWith("\\*") || ahead.startsWith("\\fonttbl") || ahead.startsWith("\\colortbl")
+                                      || ahead.startsWith("\\stylesheet") || ahead.startsWith("\\info") || ahead.startsWith("\\pict")) {
+                                  skipDepth = depth;
+                              }
+                          }
+                      } else if (c == '}') {
+                          if (depth == skipDepth) skipDepth = -1;
+                          depth--;
+                      } else if (skipDepth >= 0) {
+                          continue;
+                      } else if (c == '\\') {
+                          if (i + 1 >= s.length()) break;
+                          char next = s.charAt(i + 1);
+                          if (next == '\\' || next == '{' || next == '}') {
+                              out.append(next);
+                              i++;
+                          } else if (next == '\'') {
+                              // Hex byte (Windows-1251 Cyrillic!)
+                              if (i + 3 < s.length()) {
+                                  try {
+                                      int b = Integer.parseInt(s.substring(i + 2, i + 4), 16);
+                                      out.append(new String(new byte[]{(byte) b}, cp1251));
+                                  } catch (Exception ignored) {}
+                                  i += 3;
+                              }
+                          } else if (next == '~') {
+                              out.append(' '); i++;
+                          } else if (next == '\n' || next == '\r') {
+                              out.append('\n'); i++;
+                          } else {
+                              int j = i + 1;
+                              while (j < s.length() && Character.isLetter(s.charAt(j))) j++;
+                              String word = s.substring(i + 1, j);
+                              int k = j;
+                              if (k < s.length() && (s.charAt(k) == '-' || Character.isDigit(s.charAt(k)))) {
+                                  k++;
+                                  while (k < s.length() && Character.isDigit(s.charAt(k))) k++;
+                              }
+                              String param = s.substring(j, k);
+                              if (k < s.length() && s.charAt(k) == ' ') k++;
+
+                              if ("par".equals(word) || "line".equals(word)) out.append('\n');
+                              else if ("tab".equals(word)) out.append("    ");
+                              else if ("u".equals(word) && param.length() > 0) {
+                                  try {
+                                      int u = Integer.parseInt(param);
+                                      if (u < 0) u += 65536;
+                                      out.append((char) u);
+                                      // Skip replacement char (usually '?')
+                                      if (k < s.length() && s.charAt(k) == '?') k++;
+                                  } catch (Exception ignored) {}
+                              }
+                              i = k - 1;
+                          }
+                      } else if (c != '\r' && c != '\n') {
+                          out.append(c);
+                      }
+                  }
+
+                  StringBuilder html = new StringBuilder();
+                  for (String line : out.toString().split("\n")) {
+                      String t = line.trim();
+                      if (t.length() == 0) html.append("<div class=\"spacer\"></div>");
+                      else html.append("<p>").append(DocxParser.escapeHtml(t)).append("</p>");
+                  }
+                  return html.toString();
+              }
+
+              // === 3. AUTO-ENCODING TXT PARSER (UTF-8 / UTF-16 / WINDOWS-1251) ===
+              public static String parseTxtToHtmlBody(byte[] raw) {
+                  String text;
+                  if (raw.length >= 2 && (raw[0] & 0xFF) == 0xFF && (raw[1] & 0xFF) == 0xFE) {
+                      text = new String(raw, 2, raw.length - 2, Charset.forName("UTF-16LE"));
+                  } else if (raw.length >= 2 && (raw[0] & 0xFF) == 0xFE && (raw[1] & 0xFF) == 0xFF) {
+                      text = new String(raw, 2, raw.length - 2, Charset.forName("UTF-16BE"));
+                  } else if (isValidUtf8(raw)) {
+                      int off = (raw.length >= 3 && (raw[0] & 0xFF) == 0xEF && (raw[1] & 0xFF) == 0xBB && (raw[2] & 0xFF) == 0xBF) ? 3 : 0;
+                      text = new String(raw, off, raw.length - off, Charset.forName("UTF-8"));
+                  } else {
+                      text = new String(raw, Charset.forName("windows-1251"));
+                  }
+
+                  StringBuilder html = new StringBuilder();
+                  for (String line : text.replace("\r\n", "\n").replace("\r", "\n").split("\n")) {
+                      if (line.trim().length() == 0) html.append("<div class=\"spacer\"></div>");
+                      else html.append("<p>").append(DocxParser.escapeHtml(line)).append("</p>");
+                  }
+                  return html.toString();
+              }
+
+              private static boolean isValidUtf8(byte[] b) {
+                  int i = 0;
+                  int len = Math.min(b.length, 65536);
+                  while (i < len) {
+                      int c = b[i] & 0xFF;
+                      if (c < 0x80) { i++; continue; }
+                      int bytes = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF ? 3 : (c >= 0xF0 && c <= 0xF4 ? 4 : -1));
+                      if (bytes < 0 || i + bytes > len) return false;
+                      for (int j = 1; j < bytes; j++) {
+                          if ((b[i + j] & 0xC0) != 0x80) return false;
+                      }
+                      i += bytes;
+                  }
+                  return true;
+              }
+
+              private static byte[] readStream(byte[] raw, int[] fat, byte[] miniStream, int[] miniFat,
+                                               int startSec, int size, int secSize, int miniSecSize, int miniCutoff) {
+                  if (size < miniCutoff && miniStream != null && miniFat.length > 0) {
+                      return readMiniChain(miniStream, miniFat, startSec, miniSecSize, size);
+                  }
+                  return readChain(raw, fat, startSec, secSize, size);
+              }
+
+              private static byte[] readChain(byte[] raw, int[] fat, int startSec, int secSize, int limitBytes) {
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  int sec = startSec;
+                  int guard = 0;
+                  while (sec >= 0 && sec < fat.length && guard++ < 65536) {
+                      int off = (sec + 1) * secSize;
+                      if (off >= raw.length) break;
+                      int len = Math.min(secSize, raw.length - off);
+                      out.write(raw, off, len);
+                      if (limitBytes > 0 && out.size() >= limitBytes) break;
+                      sec = fat[sec];
+                  }
+                  byte[] res = out.toByteArray();
+                  if (limitBytes > 0 && res.length > limitBytes) {
+                      byte[] trim = new byte[limitBytes];
+                      System.arraycopy(res, 0, trim, 0, limitBytes);
+                      return trim;
+                  }
+                  return res;
+              }
+
+              private static byte[] readMiniChain(byte[] miniStream, int[] miniFat, int startSec, int miniSecSize, int limitBytes) {
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  int sec = startSec;
+                  int guard = 0;
+                  while (sec >= 0 && sec < miniFat.length && guard++ < 65536) {
+                      int off = sec * miniSecSize;
+                      if (off >= miniStream.length) break;
+                      int len = Math.min(miniSecSize, miniStream.length - off);
+                      out.write(miniStream, off, len);
+                      if (limitBytes > 0 && out.size() >= limitBytes) break;
+                      sec = miniFat[sec];
+                  }
+                  byte[] res = out.toByteArray();
+                  if (limitBytes > 0 && res.length > limitBytes) {
+                      byte[] trim = new byte[limitBytes];
+                      System.arraycopy(res, 0, trim, 0, limitBytes);
+                      return trim;
+                  }
+                  return res;
+              }
+
+              private static int u16(byte[] b, int o) {
+                  return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8);
+              }
+
+              private static int i32(byte[] b, int o) {
+                  return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8) | ((b[o + 2] & 0xFF) << 16) | ((b[o + 3] & 0xFF) << 24);
+              }
+          }
+          EOF
+
+          # === 3. MAINACTIVITY.JAVA (BUILTIN FILE BROWSER + AUTO WORD SCANNER + ARTIFACT-FREE 4.2.2 READER) ===
+          cat << 'EOF' > app/src/main/java/com/cleanword/reader/MainActivity.java
+          package com.cleanword.reader;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.OpenableColumns;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.AdapterView;
+          import android.widget.ArrayAdapter;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.InputStream;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+
+          public class MainActivity extends Activity {
+
+              private static final int REQ_PICK_FILE = 101;
+              private static final int REQ_PERM = 102;
+
+              private static final int THEME_DAY = 0;
+              private static final int THEME_SEPIA = 1;
+              private static final int THEME_NIGHT = 2;
+
+              private SharedPreferences prefs;
+              private final Handler ui = new Handler(Looper.getMainLooper());
+
+              // Views
+              private LinearLayout browserLayout;
+              private LinearLayout readerLayout;
+              private TextView browserPathTv;
+              private ListView fileListView;
+
+              private TextView docTitleTv;
+              private LinearLayout searchBar;
+              private EditText searchInput;
+              private WebView webView;
+              private TextView loadingOverlay;
+
+              // Browser state
+              private File currentDir;
+              private final ArrayList<File> displayedFiles = new ArrayList<File>();
+              private boolean showingScanResults = false;
+
+              // Reader state
+              private String currentDocTitle = "";
+              private String currentBodyHtml = "";
+              private int readerTheme = THEME_DAY;
+              private int fontZoom = 105; // %
+              private boolean useSerifFont = true; // Classic Word Times/Serif toggle
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  prefs = getSharedPreferences("clean_word_prefs", MODE_PRIVATE);
+                  readerTheme = prefs.getInt("theme", THEME_DAY);
+                  fontZoom = prefs.getInt("zoom", 105);
+                  useSerifFont = prefs.getBoolean("serif", true);
+
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(0xFFF3F5F8);
+
+                  browserLayout = buildBrowserUi();
+                  readerLayout = buildReaderUi();
+                  readerLayout.setVisibility(View.GONE);
+
+                  root.addView(browserLayout, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                  root.addView(readerLayout, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  loadingOverlay = new TextView(this);
+                  loadingOverlay.setText("Открываю документ...");
+                  loadingOverlay.setTextColor(Color.WHITE);
+                  loadingOverlay.setTextSize(16);
+                  loadingOverlay.setTypeface(null, Typeface.BOLD);
+                  loadingOverlay.setGravity(Gravity.CENTER);
+                  loadingOverlay.setBackgroundColor(0xBB1E293B);
+                  loadingOverlay.setVisibility(View.GONE);
+                  root.addView(loadingOverlay, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  setContentView(root);
+
+                  // Request storage permission on Android 6+ (on Android 4.2.2 it is granted at install)
+                  if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT <= 32) {
+                      if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                          requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_PERM);
+                      }
+                  }
+
+                  File sd = Environment.getExternalStorageDirectory();
+                  File dl = new File(sd, "Download");
+                  currentDir = (dl.exists() && dl.isDirectory()) ? dl : sd;
+                  loadDirectory(currentDir);
+
+                  handleIncomingIntent(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  handleIncomingIntent(intent);
+              }
+
+              private void handleIncomingIntent(Intent intent) {
+                  if (intent == null) return;
+                  if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+                      openUriDocument(intent.getData());
+                  }
+              }
+
+              // === 1. BUILT-IN FILE BROWSER UI (WORKS ON ANDROID 4.2.2 WITHOUT ANY EXTRA APPS!) ===
+              private LinearLayout buildBrowserUi() {
+                  LinearLayout wrap = new LinearLayout(this);
+                  wrap.setOrientation(LinearLayout.VERTICAL);
+                  wrap.setBackgroundColor(0xFFF3F5F8);
+
+                  // Classic Word Blue Header
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setBackgroundColor(0xFF21569E);
+                  bar.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+                  TextView title = new TextView(this);
+                  title.setText("📄 Word Reader");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(17);
+                  title.setTypeface(null, Typeface.BOLD);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView scanBtn = makeBarBtn("🔍 Найти все", 0xFF17407A, Color.WHITE);
+                  scanBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { scanAllWordFiles(); }
+                  });
+                  LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+                  bLp.rightMargin = dp(6);
+                  bar.addView(scanBtn, bLp);
+
+                  TextView sysPickBtn = makeBarBtn("📂 Выбрать", 0xFFFFFFFF, 0xFF21569E);
+                  sysPickBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { openSystemPicker(); }
+                  });
+                  bar.addView(sysPickBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+
+                  wrap.addView(bar);
+
+                  // Quick Folder Strip (Download / SD / Up)
+                  LinearLayout navRow = new LinearLayout(this);
+                  navRow.setOrientation(LinearLayout.HORIZONTAL);
+                  navRow.setGravity(Gravity.CENTER_VERTICAL);
+                  navRow.setBackgroundColor(0xFFE6ECF5);
+                  navRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+                  TextView upBtn = makeBarBtn("⬆ Назад", 0xFFFFFFFF, 0xFF1E293B);
+                  upBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (showingScanResults) {
+                              loadDirectory(currentDir);
+                          } else if (currentDir != null && currentDir.getParentFile() != null && currentDir.getParentFile().canRead()) {
+                              loadDirectory(currentDir.getParentFile());
+                          }
+                      }
+                  });
+                  navRow.addView(upBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+
+                  browserPathTv = new TextView(this);
+                  browserPathTv.setTextColor(0xFF334155);
+                  browserPathTv.setTextSize(12);
+                  browserPathTv.setSingleLine(true);
+                  browserPathTv.setPadding(dp(10), 0, dp(6), 0);
+                  navRow.addView(browserPathTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  wrap.addView(navRow);
+
+                  fileListView = new ListView(this);
+                  fileListView.setDividerHeight(1);
+                  fileListView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+                      @Override public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                          if (pos < 0 || pos >= displayedFiles.size()) return;
+                          File f = displayedFiles.get(pos);
+                          if (f.isDirectory()) {
+                              loadDirectory(f);
+                          } else {
+                              openLocalFile(f);
+                          }
+                      }
+                  });
+                  wrap.addView(fileListView, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  return wrap;
+              }
+
+              // === 2. ARTIFACT-FREE READER UI ===
+              private LinearLayout buildReaderUi() {
+                  LinearLayout wrap = new LinearLayout(this);
+                  wrap.setOrientation(LinearLayout.VERTICAL);
+                  wrap.setBackgroundColor(Color.WHITE);
+
+                  // Reader Top Toolbar
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setBackgroundColor(0xFF21569E);
+                  bar.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+                  TextView backBtn = makeBarBtn("◀", 0xFF17407A, Color.WHITE);
+                  backBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { showBrowser(); }
+                  });
+                  LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+                  icLp.rightMargin = dp(5);
+                  bar.addView(backBtn, icLp);
+
+                  docTitleTv = new TextView(this);
+                  docTitleTv.setTextColor(Color.WHITE);
+                  docTitleTv.setTextSize(13);
+                  docTitleTv.setSingleLine(true);
+                  docTitleTv.setTypeface(null, Typeface.BOLD);
+                  bar.addView(docTitleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView zOut = makeBarBtn("A-", 0xFF17407A, Color.WHITE);
+                  zOut.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { changeZoom(-12); }
+                  });
+                  bar.addView(zOut, icLp);
+
+                  TextView zIn = makeBarBtn("A+", 0xFF17407A, Color.WHITE);
+                  zIn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { changeZoom(12); }
+                  });
+                  bar.addView(zIn, icLp);
+
+                  TextView fontBtn = makeBarBtn("T", 0xFF17407A, Color.WHITE);
+                  fontBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          useSerifFont = !useSerifFont;
+                          prefs.edit().putBoolean("serif", useSerifFont).apply();
+                          renderHtmlToWebView();
+                      }
+                  });
+                  bar.addView(fontBtn, icLp);
+
+                  TextView themeBtn = makeBarBtn("◐", 0xFF17407A, Color.WHITE);
+                  themeBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          readerTheme = (readerTheme + 1) % 3;
+                          prefs.edit().putInt("theme", readerTheme).apply();
+                          renderHtmlToWebView();
+                      }
+                  });
+                  bar.addView(themeBtn, icLp);
+
+                  TextView findBtn = makeBarBtn("🔍", 0xFF17407A, Color.WHITE);
+                  findBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          boolean vis = (searchBar.getVisibility() == View.VISIBLE);
+                          searchBar.setVisibility(vis ? View.GONE : View.VISIBLE);
+                          if (vis) webView.clearMatches();
+                      }
+                  });
+                  bar.addView(findBtn, new LinearLayout.LayoutParams(dp(36), dp(34)));
+
+                  wrap.addView(bar);
+
+                  // In-Document Search Bar
+                  searchBar = new LinearLayout(this);
+                  searchBar.setOrientation(LinearLayout.HORIZONTAL);
+                  searchBar.setGravity(Gravity.CENTER_VERTICAL);
+                  searchBar.setBackgroundColor(0xFFE6ECF5);
+                  searchBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+                  searchBar.setVisibility(View.GONE);
+
+                  searchInput = new EditText(this);
+                  searchInput.setHint("Поиск по тексту...");
+                  searchInput.setTextColor(0xFF111827);
+                  searchInput.setSingleLine(true);
+                  searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+                  searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                      @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                          runSearch(true);
+                          return true;
+                      }
+                  });
+                  searchBar.addView(searchInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  TextView prevBtn = makeBarBtn("▲", 0xFFFFFFFF, 0xFF1E293B);
+                  prevBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { webView.findNext(false); }
+                  });
+                  LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(36), dp(32));
+                  sLp.leftMargin = dp(4);
+                  searchBar.addView(prevBtn, sLp);
+
+                  TextView nextBtn = makeBarBtn("▼", 0xFFFFFFFF, 0xFF1E293B);
+                  nextBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { runSearch(true); }
+                  });
+                  searchBar.addView(nextBtn, sLp);
+
+                  wrap.addView(searchBar);
+
+                  // Clean Legacy-WebKit-Safe WebView (Zero GPU tile artifacts on Android 4.2.2!)
+                  webView = new WebView(this);
+                  WebSettings ws = webView.getSettings();
+                  ws.setJavaScriptEnabled(false); // Zero JS overhead, 100% secure & instant!
+                  ws.setDefaultTextEncodingName("UTF-8");
+                  ws.setAllowFileAccess(true);
+                  ws.setBuiltInZoomControls(true);
+                  ws.setDisplayZoomControls(false);
+                  ws.setSupportZoom(true);
+                  ws.setLoadWithOverviewMode(false);
+                  ws.setUseWideViewPort(false); // Forces clean word-wrap to screen width!
+                  ws.setTextZoom(fontZoom);
+
+                  wrap.addView(webView, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  return wrap;
+              }
+
+              private String lastSearchQuery = "";
+              private void runSearch(boolean forward) {
+                  String q = searchInput.getText().toString().trim();
+                  if (q.length() == 0) {
+                      webView.clearMatches();
+                      return;
+                  }
+                  if (!q.equals(lastSearchQuery)) {
+                      lastSearchQuery = q;
+                      webView.findAllAsync(q);
+                  } else {
+                      webView.findNext(forward);
+                  }
+              }
+
+              private void changeZoom(int delta) {
+                  fontZoom = Math.max(70, Math.min(200, fontZoom + delta));
+                  prefs.edit().putInt("zoom", fontZoom).apply();
+                  webView.getSettings().setTextZoom(fontZoom);
+              }
+
+              // === FILE BROWSER LOGIC ===
+              private void loadDirectory(File dir) {
+                  showingScanResults = false;
+                  currentDir = dir;
+                  displayedFiles.clear();
+                  ArrayList<String> labels = new ArrayList<String>();
+
+                  if (dir == null || !dir.exists() || !dir.canRead()) {
+                      browserPathTv.setText("Нет доступа к папке — нажми «Выбрать»");
+                      updateFileListAdapter(labels);
+                      return;
+                  }
+
+                  browserPathTv.setText(dir.getAbsolutePath());
+                  File[] list = dir.listFiles();
+                  if (list != null) {
+                      ArrayList<File> dirs = new ArrayList<File>();
+                      ArrayList<File> docs = new ArrayList<File>();
+                      for (File f : list) {
+                          if (f.getName().startsWith(".")) continue;
+                          if (f.isDirectory()) dirs.add(f);
+                          else if (isWordOrTextFile(f.getName())) docs.add(f);
+                      }
+                      Comparator<File> byName = new Comparator<File>() {
+                          @Override public int compare(File a, File b) {
+                              return a.getName().compareToIgnoreCase(b.getName());
+                          }
+                      };
+                      Collections.sort(dirs, byName);
+                      Collections.sort(docs, byName);
+
+                      for (File d : dirs) {
+                          displayedFiles.add(d);
+                          labels.add("📁  " + d.getName());
+                      }
+                      for (File doc : docs) {
+                          displayedFiles.add(doc);
+                          labels.add("📄  " + doc.getName() + "   (" + formatKb(doc.length()) + ")");
+                      }
+                  }
+                  if (labels.isEmpty()) {
+                      labels.add("В этой папке нет файлов Word (.docx / .doc / .rtf / .txt)");
+                  }
+                  updateFileListAdapter(labels);
+              }
+
+              private void scanAllWordFiles() {
+                  showingScanResults = true;
+                  loadingOverlay.setText("Ищу Word-файлы на устройстве...");
+                  loadingOverlay.setVisibility(View.VISIBLE);
+
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          final ArrayList<File> found = new ArrayList<File>();
+                          File root = Environment.getExternalStorageDirectory();
+                          scanRecursive(root, found, 0);
+                          Collections.sort(found, new Comparator<File>() {
+                              @Override public int compare(File a, File b) {
+                                  long da = a.lastModified(), db = b.lastModified();
+                                  return (db > da) ? 1 : (db < da ? -1 : 0);
+                              }
+                          });
+                          ui.post(new Runnable() {
+                              @Override public void run() {
+                                  loadingOverlay.setVisibility(View.GONE);
+                                  displayedFiles.clear();
+                                  ArrayList<String> labels = new ArrayList<String>();
+                                  browserPathTv.setText("Найдено документов: " + found.size());
+                                  for (File f : found) {
+                                      displayedFiles.add(f);
+                                      String parent = (f.getParentFile() != null) ? f.getParentFile().getName() : "";
+                                      labels.add("📄  " + f.getName() + "\n      " + parent + " • " + formatKb(f.length()));
+                                  }
+                                  if (labels.isEmpty()) labels.add("Документы Word не найдены — используй «Выбрать»");
+                                  updateFileListAdapter(labels);
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private void scanRecursive(File dir, ArrayList<File> out, int depth) {
+                  if (dir == null || depth > 4 || out.size() >= 200 || !dir.canRead()) return;
+                  File[] list = dir.listFiles();
+                  if (list == null) return;
+                  for (File f : list) {
+                      String n = f.getName();
+                      if (n.startsWith(".") || "Android".equals(n)) continue;
+                      if (f.isDirectory()) scanRecursive(f, out, depth + 1);
+                      else if (isWordOrTextFile(n)) out.add(f);
+                  }
+              }
+
+              private void updateFileListAdapter(ArrayList<String> labels) {
+                  ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, labels) {
+                      @Override
+                      public View getView(int position, View convertView, ViewGroup parent) {
+                          TextView tv = (TextView) super.getView(position, convertView, parent);
+                          tv.setTextColor(0xFF1E293B);
+                          tv.setTextSize(14);
+                          tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+                          return tv;
+                      }
+                  };
+                  fileListView.setAdapter(ad);
+              }
+
+              private void openSystemPicker() {
+                  Intent i = new Intent(Build.VERSION.SDK_INT >= 19 ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  try {
+                      startActivityForResult(Intent.createChooser(i, "Выбери Word файл"), REQ_PICK_FILE);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Используй встроенный список папок", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int reqCode, int resCode, Intent data) {
+                  super.onActivityResult(reqCode, resCode, data);
+                  if (reqCode == REQ_PICK_FILE && resCode == RESULT_OK && data != null && data.getData() != null) {
+                      openUriDocument(data.getData());
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == REQ_PERM && currentDir != null) {
+                      loadDirectory(currentDir);
+                  }
+              }
+
+              // === DOCUMENT LOADING (BACKGROUND THREAD -> ZERO ANR ON ANDROID 4.2.2) ===
+              private void openLocalFile(final File f) {
+                  loadingOverlay.setText("Открываю " + f.getName() + "...");
+                  loadingOverlay.setVisibility(View.VISIBLE);
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              FileInputStream fis = new FileInputStream(f);
+                              parseAndShow(f.getName(), fis);
+                          } catch (final Exception e) {
+                              showErrorOnUi("Ошибка: " + e.getMessage());
+                          }
+                      }
+                  }).start();
+              }
+
+              private void openUriDocument(final Uri uri) {
+                  final String name = resolveDisplayName(uri);
+                  loadingOverlay.setText("Открываю " + name + "...");
+                  loadingOverlay.setVisibility(View.VISIBLE);
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              InputStream is = getContentResolver().openInputStream(uri);
+                              if (is == null) throw new Exception("Не удалось прочитать файл");
+                              parseAndShow(name, is);
+                          } catch (final Exception e) {
+                              showErrorOnUi("Ошибка: " + e.getMessage());
+                          }
+                      }
+                  }).start();
+              }
+
+              private void parseAndShow(final String fileName, InputStream in) throws Exception {
+                  File mediaDir = new File(getCacheDir(), "doc_media");
+                  byte[] raw = LegacyDocParser.readAll(in);
+                  try { in.close(); } catch (Exception ignored) {}
+
+                  // Detect real file format by magic bytes (handles misnamed files cleanly!)
+                  boolean isZip = (raw.length >= 4 && raw[0] == 'P' && raw[1] == 'K' && raw[2] == 3 && raw[3] == 4);
+                  boolean isOle = (raw.length >= 4 && (raw[0] & 0xFF) == 0xD0 && (raw[1] & 0xFF) == 0xCF
+                          && (raw[2] & 0xFF) == 0x11 && (raw[3] & 0xFF) == 0xE0);
+                  boolean isRtf = (raw.length >= 5 && raw[0] == '{' && raw[1] == '\\' && raw[2] == 'r');
+
+                  final String bodyHtml;
+                  if (isZip) {
+                      bodyHtml = DocxParser.parseToHtmlBody(new java.io.ByteArrayInputStream(raw), mediaDir);
+                  } else if (isOle) {
+                      bodyHtml = LegacyDocParser.parseDocToHtmlBody(raw);
+                  } else if (isRtf) {
+                      bodyHtml = LegacyDocParser.parseRtfToHtmlBody(raw);
+                  } else {
+                      bodyHtml = LegacyDocParser.parseTxtToHtmlBody(raw);
+                  }
+
+                  ui.post(new Runnable() {
+                      @Override public void run() {
+                          loadingOverlay.setVisibility(View.GONE);
+                          currentDocTitle = fileName;
+                          currentBodyHtml = bodyHtml;
+                          docTitleTv.setText(fileName);
+                          browserLayout.setVisibility(View.GONE);
+                          readerLayout.setVisibility(View.VISIBLE);
+                          renderHtmlToWebView();
+                      }
+                  });
+              }
+
+              // Clean CSS2.1 HTML template (100% immune to Android 4.2.2 WebKit rendering glitches!)
+              private void renderHtmlToWebView() {
+                  String bg, fg, muted, tblBorder, tblHead;
+                  int bgInt;
+                  if (readerTheme == THEME_NIGHT) {
+                      bg = "#14171D"; fg = "#E6EAF0"; muted = "#94A3B8"; tblBorder = "#334155"; tblHead = "#1E2530";
+                      bgInt = 0xFF14171D;
+                  } else if (readerTheme == THEME_SEPIA) {
+                      bg = "#F7F1E3"; fg = "#2E2418"; muted = "#705C44"; tblBorder = "#D2C2A8"; tblHead = "#ECE2CE";
+                      bgInt = 0xFFF7F1E3;
+                  } else {
+                      bg = "#FFFFFF"; fg = "#181A1F"; muted = "#64748B"; tblBorder = "#CBD5E1"; tblHead = "#F1F5F9";
+                      bgInt = Color.WHITE;
+                  }
+
+                  String fontFamily = useSerifFont ? "Georgia, 'Times New Roman', serif" : "sans-serif";
+                  webView.setBackgroundColor(bgInt);
+
+                  String fullHtml = "<!DOCTYPE html><html><head>"
+                          + "<meta charset=\"UTF-8\">"
+                          + "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">"
+                          + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+                          + "<style>"
+                          + "body{margin:0;padding:14px 16px 40px 16px;background-color:" + bg + ";color:" + fg
+                          + ";font-family:" + fontFamily + ";font-size:16px;line-height:1.55;word-wrap:break-word;}"
+                          + "p{margin:0 0 10px 0;}"
+                          + "h1{font-size:22px;margin:16px 0 10px 0;font-weight:bold;}"
+                          + "h2{font-size:19px;margin:14px 0 8px 0;font-weight:bold;}"
+                          + "h3{font-size:17px;margin:12px 0 6px 0;font-weight:bold;}"
+                          + "h4,h5,h6{font-size:16px;margin:10px 0 6px 0;font-weight:bold;}"
+                          + ".spacer{height:8px;}"
+                          + ".list-mark{font-weight:bold;color:" + muted + ";}"
+                          + ".math{font-family:serif;font-style:italic;}"
+                          + "img{max-width:100%;height:auto;display:block;margin:10px auto;}"
+                          + ".tbl-wrap{width:100%;overflow-x:auto;margin:10px 0;}"
+                          + "table{border-collapse:collapse;width:100%;font-size:14px;}"
+                          + "td{border:1px solid " + tblBorder + ";padding:6px 8px;vertical-align:top;}"
+                          + "tr:first-child td{background-color:" + tblHead + ";}"
+                          + "hr.page-break{border:0;border-top:1px dashed " + tblBorder + ";margin:18px 0;}"
+                          + "</style></head><body>"
+                          + currentBodyHtml
+                          + "</body></html>";
+
+                  String baseUrl = "file://" + new File(getCacheDir(), "doc_media").getAbsolutePath() + "/";
+                  webView.loadDataWithBaseURL(baseUrl, fullHtml, "text/html", "UTF-8", null);
+              }
+
+              private void showBrowser() {
+                  searchBar.setVisibility(View.GONE);
+                  webView.clearMatches();
+                  readerLayout.setVisibility(View.GONE);
+                  browserLayout.setVisibility(View.VISIBLE);
+              }
+
+              private void showErrorOnUi(final String msg) {
+                  ui.post(new Runnable() {
+                      @Override public void run() {
+                          loadingOverlay.setVisibility(View.GONE);
+                          Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                      }
+                  });
+              }
+
+              private String resolveDisplayName(Uri uri) {
+                  String name = "document.docx";
+                  if ("content".equals(uri.getScheme())) {
+                      Cursor c = null;
+                      try {
+                          c = getContentResolver().query(uri, null, null, null, null);
+                          if (c != null && c.moveToFirst()) {
+                              int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                              if (idx >= 0) name = c.getString(idx);
+                          }
+                      } catch (Exception ignored) {
+                      } finally {
+                          if (c != null) c.close();
+                      }
+                  } else if (uri.getLastPathSegment() != null) {
+                      name = uri.getLastPathSegment();
+                  }
+                  return name;
+              }
+
+              private boolean isWordOrTextFile(String name) {
+                  String low = name.toLowerCase();
+                  return low.endsWith(".docx") || low.endsWith(".doc") || low.endsWith(".rtf") || low.endsWith(".txt");
+              }
+
+              private String formatKb(long bytes) {
+                  if (bytes < 1024) return bytes + " Б";
+                  long kb = bytes / 1024;
+                  if (kb < 1024) return kb + " КБ";
+                  return String.format("%.1f МБ", kb / 1024.0);
+              }
+
+              private TextView makeBarBtn(String text, int bg, int fg) {
+                  TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextColor(fg);
+                  tv.setTextSize(12);
+                  tv.setSingleLine(true);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setPadding(dp(8), 0, dp(8), 0);
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(bg);
+                  g.setCornerRadius(dp(6));
+                  tv.setBackgroundDrawable(g);
+                  return tv;
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (readerLayout.getVisibility() == View.VISIBLE) {
+                      showBrowser();
+                  } else if (showingScanResults) {
+                      loadDirectory(currentDir);
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clean-Word-Reader-422-APK
+          path: app/build/outputs/apk/debug/app-debug.apk

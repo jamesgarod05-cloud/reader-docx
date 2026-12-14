@@ -118,8 +118,8 @@ jobs:
                   applicationId "com.cleanword.reader"
                   minSdk 17
                   targetSdk 33
-                  versionCode 1
-                  versionName "1.0-clean422"
+                  versionCode 2
+                  versionName "1.1-clean422"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_1_8
@@ -945,7 +945,7 @@ jobs:
                   return sb.toString();
               }
 
-              // Clean Word binary field codes (\u0013..\u0014..\u0015), table markers (\u0007), and paragraphs (\r)
+              // Clean Word binary field codes (0x13..0x14..0x15), table markers (0x07), and paragraphs (CR)
               private static String formatWordControlTextToHtml(String raw) {
                   StringBuilder cleaned = new StringBuilder(raw.length());
                   int fieldDepth = 0;
@@ -980,7 +980,7 @@ jobs:
                   return html.toString();
               }
 
-              // === 2. CLEAN RTF PARSER (HANDLES CYRILLIC \'xx & \uNNNN, STRIPS HEADER TABLES) ===
+              // === 2. CLEAN RTF PARSER (HANDLES CYRILLIC hex & unicode escapes, STRIPS HEADER TABLES) ===
               public static String parseRtfToHtmlBody(byte[] raw) {
                   String s = new String(raw, Charset.forName("ISO-8859-1"));
                   StringBuilder out = new StringBuilder();
@@ -1862,7 +1862,7 @@ jobs:
           EOF
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
